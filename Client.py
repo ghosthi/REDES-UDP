@@ -115,27 +115,22 @@ class Client:
         self.socket.send(Encoder.encode("MSG", msg.encode()))
     
     def processData(self, decoded: dict):
-        type = Encoder.TYPES[decoded["type"]]
         if decoded["code"] == 200:
             self.current_length += len(decoded['data'])
-            local = Encoder.SHA_256(decoded['data'])
-            hash = decoded['sha256']
             
             if not os.path.exists(self.output):
                 with open(self.output, "wb") as f:
                     pass  # cria arquivo vazio
                 
-            if hash != local:
-                print(f"[GET][SHA256][ERROR] Expected: {hash} Local: {local}")
-            elif self.debugCheckFile:
-                pass # print(f"[GET][SHA256][SUCCESS] Expected: {hash} Local: {local}")
-
+            self.writeFile(decoded['data'])
             if self.current_length == decoded['total_size']:
+                with open(self.output, "rb") as f:
+                    local = Encoder.SHA_256(f.read())
+                hash = decoded['sha256']
                 print(f"[GET][RESPONSE] File {self.output} stored")
+                print(f"[GET][SHA256][{'ERROR' if hash != local else 'SUCCESS'}] Expected: {hash} Local: {local}")
                 self.output = f'./files/out{time.time_ns()}'
                 self.current_length = 0
-            else:
-                self.writeFile(decoded['data'])
         else:
             print(f"[GET][ERROR][{decoded["code"]}] {decoded['data'].decode()}")
 

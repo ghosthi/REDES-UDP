@@ -31,14 +31,16 @@ class Encoder:
     BIN_DEC = lambda d: int.from_bytes(d, 'big')
 
     @staticmethod
-    def encode(header: str, data: bytes = b'', size: int = 0, code: int = 200) -> bytes:        
+    def encode(header: str, data: bytes = b'', size: int = 0, code: int = 200, hash = None) -> bytes:        
         type = [h_id for h_id, h in Encoder.TYPES.items() if h == header][0]
         if size == 0:
             size = len(data)
+        if hash is None:
+            hash = Encoder.SHA_256(data)
 
         bytes = Encoder.BIN_ENC(type,"type") + Encoder.BIN_ENC(code, "code")
         bytes += Encoder.BIN_ENC(len(data), "len") + Encoder.BIN_ENC(size, "total_size")
-        bytes += Encoder.SHA_256(data) + data
+        bytes += hash + data
         
         return bytes
 

@@ -85,10 +85,11 @@ class Server:
                 print("Sending file...")
                 file_data = f.read()
                 file_len = len(file_data)
+                hash = Encoder.SHA_256(file_data)
                 
                 for i in range(0, file_len, P_SIZE):
                     payload = file_data[i:i+P_SIZE]
-                    self.send(socket, payload, "DATA", 200, file_len)
+                    self.send(socket, payload, "DATA", 200, file_len, hash)
                     
         except FileNotFoundError:
             log(f"[GET][{addr[0]}:{addr[1]}][ERROR] File {file_name} not found")
@@ -98,8 +99,8 @@ class Server:
 
         print("All packages were sent to client!")
 
-    def send(self, socket: socket, msg: str, header: str, code: int = 200, size=0):
-        socket.sendall(Encoder.encode(header, msg, size, code))
+    def send(self, socket: socket, msg: str, header: str, code: int = 200, size=0, hash = None):
+        socket.sendall(Encoder.encode(header, msg, size, code, hash))
 
 def log(msg):
     return print(f"\n{msg}")
