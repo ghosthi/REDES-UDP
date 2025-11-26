@@ -1,7 +1,6 @@
 from Encoder import Encoder
 from socket import socket, AF_INET, SOCK_STREAM
 import threading
-import os
 
 
 SERVER_IP = '127.0.0.1'
@@ -65,7 +64,7 @@ class Server:
                     if Encoder.TYPES[decoded["type"]] == "END":
                         self.clients.remove(socket)
                         log(f"[END][{addr_log}] Connection closed")
-                        return exit()
+                        return
 
                     elif Encoder.TYPES[decoded["type"]] == "MSG":
                         log(f"[MSG][{addr_log}] {decoded["data"].decode()}")
@@ -77,7 +76,7 @@ class Server:
                         log(f"[ERROR] Invalid message received {decoded}")
                 else:
                     log(f"[CONN][{addr_log}] Connection closed")
-                    return exit()
+                    return
                 
     def processGet(self, file_name: str, socket: socket, addr):
         P_SIZE = Encoder.BYTES_SIZE["payload"]

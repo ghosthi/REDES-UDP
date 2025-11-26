@@ -36,7 +36,7 @@ class Client:
             if shell_input in ["exit", "quit", "/q", ":wq"]:
                 self.running = False
                 self.close()
-                return exit()
+                return
 
             if self.debugCheckFile and shell_input == "":
                 shell_input = f"{SERVER_IP}:{SERVER_PORT}"
@@ -52,7 +52,6 @@ class Client:
         self._ip = server_ip
         self._port = int(server_port)
 
-
         with socket(AF_INET, SOCK_STREAM) as s:
             self.socket = s
             self.socket.connect((self._ip, self._port))
@@ -66,7 +65,7 @@ class Client:
             in_t.join()
     
     def request(self):
-        while True:
+        while self.socket is not None :
             print("Choose opperation number or 'exit' to quit: ")
             print("\t[0] File")
             print("\t[1] Chat")
@@ -77,7 +76,9 @@ class Client:
             else:
                 if re.match('quit|exit|/q|:wq', shell_input):
                     self.running = False
-                    return exit()
+                    self.close()
+                    print("Goodbye :)")
+                    return
 
                 if int(shell_input) == 0:
                     filepath = input("Type file path: ").strip()
@@ -94,14 +95,16 @@ class Client:
         self.socket.send(Encoder.encode("GET", filename.encode()))
 
     def receive(self):
-        while True:
-            msg = self.socket.recv(Encoder.BYTES_SIZE["msg"])
+        while self.socket is not None:
+            try:
+                msg = self.socket.recv(Encoder.BYTES_SIZE["msg"])
+            except (OSError, ConnectionResetError, ConnectionAbortedError):
+                return
             if not msg:
-                print(f"[CONN][END] Connection closed")
-                return exit()
+                return
 
             decoded = Encoder.decode(msg)
-            if Encoder.TYPES[decoded["type"]] in ["END", "DATA"]:
+            if Encoder.TYPES[decoded["type"]] == "DATA":
                 self.processData(decoded)
             elif Encoder.TYPES[decoded["type"]] == "MSG":
                 print(f"[MSG][SERVER] {decoded["data"].decode()}")
@@ -127,22 +130,21 @@ class Client:
             elif self.debugCheckFile:
                 pass # print(f"[GET][SHA256][SUCCESS] Expected: {hash} Local: {local}")
 
-            if type != "END":
-                self.writeFile(decoded['data'])
-            else:
-                self.writeFile(decoded['data'], True)
+            if self.current_length == decoded['total_size']:
                 print(f"[GET][RESPONSE] File {self.output} stored")
+                self.output = f'./files/out{time.time_ns()}'
+                self.current_length = 0
+            else:
+                self.writeFile(decoded['data'])
         else:
             print(f"[GET][ERROR][{decoded["code"]}] {decoded['data'].decode()}")
 
-    def writeFile(self, content, reset: bool = False):
+    def writeFile(self, content):
         with open(self.output, "ab") as f: 
             f.write(content)
-        
-        if reset:
-            self.output = f'./files/out{time.time_ns()}'
-            self.current_length = 0
 
     def close(self):
         if self.socket is not None:
             self.socket.send(Encoder.encode("END"))
+            self.socket.close()
+            self.socket = None
