@@ -1,8 +1,9 @@
 import os
+import re
+import threading
 from Encoder import Encoder
 from Server import SERVER_IP, SERVER_PORT
-from socket import socket, AF_INET, SOCK_DGRAM
-import random
+from socket import socket, AF_INET, SOCK_STREAM
 import time
 
 class Client:
@@ -11,149 +12,137 @@ class Client:
         print("Initializing client...\n")
         self.debugCheckFile = debugCheckFile
         self.running = True
+        self.output = f'./files/out{time.time_ns()}'
+        self.current_length = 0
+        self.socket = None
         while self.running:
-            self.getInput()
             try:
-                self.getFile()
+                self.getInput()
+                self.request()
             except FileNotFoundError:
                 continue
             except KeyboardInterrupt:
                 print("Keyboard interrupted execution")
+                self.close()
                 pass
             except:
                 print("Server response time out! Try again")
 
     def getInput(self):
-        requiring_path = True
-        while requiring_path:
-            shell_input = input("Please type file path '{IP}:{PORT}/{filename}' or 'exit' to quit: ")
+        requiring_addr = True
+        while requiring_addr:
+            shell_input = input("Please type file path '{IP}:{PORT}' or 'exit' to quit: ")
 
             if shell_input in ["exit", "quit", "/q", ":wq"]:
                 self.running = False
-                return
+                self.close()
+                return exit()
 
             if self.debugCheckFile and shell_input == "":
-                shell_input = f"{SERVER_IP}:{SERVER_PORT}/files/in"
+                shell_input = f"{SERVER_IP}:{SERVER_PORT}"
 
-            if shell_input.count(":") < 1 or shell_input.count("/") < 1:
-                print("Invalid Path!!!")
-                requiring_path = True
+            if shell_input.count(":") < 1:
+                print("Invalid Address!!!")
             else:
                 server_ip = shell_input[0:shell_input.find(":")]
-                server_port = shell_input[shell_input.find(":")+1:shell_input.find("/")]
-                filename = shell_input[shell_input.find("/"):]
-
-                if filename == "":
-                    print("Invalid Path!!!")
-                    requiring_path = True
-                else:
-                    requiring_path = False
-
+                server_port = shell_input[shell_input.find(":")+1:]
+                requiring_addr = False
 
         self._transmitting = False
         self._ip = server_ip
         self._port = int(server_port)
-        self._fname = filename
-
-    def getFile(self):
-        if not self.running:
-            return
-
-        with socket(AF_INET, SOCK_DGRAM) as s:
-            s.settimeout(2)
-            # Primeiro pacote enviado como pedido ao servidor
-            payload = Encoder.encode(0, "GET", self._fname.encode())
-            s.sendto(payload, (self._ip, self._port))
-            self._transmitting = True
-
-            file = {}
-            loss = []
-            segm_count = 0
-            receiving = True
-
-            while self._transmitting:
-                try:
-                    # recvfrom dados e endereço de quem enviou
-                    msg, addr = s.recvfrom(Encoder.BYTES_SIZE["msg"])
-                except Exception as e:
-                    print("No connection stablished. Server not innitialized!")
-                    return
-                
-                if receiving: 
-                    receiving = False
-                    print(f"Receiving packages...")
-
-                decoded = Encoder.decode(msg)
-                self.processDecoded(decoded, file, loss, segm_count)
-
-            # UDP não garante entrega, nem ordem dos pacotes, necessário recuperar perdas do lado do cliente
-            self.retrieveLosses(loss, file, s)
-            self.writeFile(file, f'./files/out{time.time_ns()}')
-
-    def retrieveLosses(self, loss, file, socket):
-        print(f"Retrieving {len(loss)} packages lost\n")
-        while len(loss) > 0:
-            # Cliente envia um pedido explícito de retransmissão ao servidor
-            print(f"Requiring lost package with id: {loss[0]}...")
-            ret_msg = Encoder.encode(loss[0], "RET", "".encode())
-            socket.sendto(ret_msg, (self._ip, self._port))
-            msg, addr = socket.recvfrom(Encoder.BYTES_SIZE["msg"])
-            decoded = Encoder.decode(msg)
-
-            if decoded["type"] == "DATA":
-                if decoded["id"] == loss[0]:
-                    # Se chegou correto, armazena e remove da lista de perdas
-                    if Encoder.CRC_32(decoded["data"]) == decoded["crc32"]:
-                        file[loss[0]] = decoded["data"]
-                        print(f"Lost package {loss[0]} recovered!\n")
-                        loss.pop(0)
-
-    def processDecoded(self, decoded, file, loss, segm_count):
-        data = decoded["data"]
-        id = decoded["id"]
-
-        if decoded["type"] == "ERR":
-            print("File not found!!!")
-            raise FileNotFoundError()
 
 
-        if decoded["type"] == "INFO":
-            segm_count = int(decoded["data"])
-            print(f"Number of packages: {segm_count}\n")
+        with socket(AF_INET, SOCK_STREAM) as s:
+            self.socket = s
+            self.socket.connect((self._ip, self._port))
+            out_t = threading.Thread(target=self.request, daemon=True)
+            in_t = threading.Thread(target=self.receive, daemon=True)
 
-        if decoded["type"] == "DATA":
-            segm_count = id if segm_count <= 0 else segm_count
+            out_t.start()
+            in_t.start() 
 
-            # Simulação de perdas para teste do checksum
-            if random.randint(1, 16) == 1:
-                data = data[id-5:id]
-
-            if Encoder.CRC_32(data) != decoded["crc32"]:
-                loss.append(id)
+            out_t.join()
+            in_t.join()
+    
+    def request(self):
+        while True:
+            print("Choose opperation number or 'exit' to quit: ")
+            print("\t[0] File")
+            print("\t[1] Chat")
+            shell_input = input("").strip()
+            
+            if not re.match('^(0|1|quit|exit|/q|:wq)$', shell_input):
+                print("Invalid opperation!!!")
             else:
-                file[id] = data
+                if re.match('quit|exit|/q|:wq', shell_input):
+                    self.running = False
+                    return exit()
 
-        if decoded["type"] == "END":
-            # Checa completude de segmentos
-            for i in range(1, segm_count):
-                if i not in file:
-                    loss.append(i)
-            self._transmitting = False
+                if int(shell_input) == 0:
+                    filepath = input("Type file path: ").strip()
+                    self.getFile(filepath)
+                elif int(shell_input) == 1:
+                    msg = input("Type message: ").strip()
+                    self.sendMsg(msg)
 
-    def writeFile(self, file, output):
-        print("Writing output file...")
-        with open(output, "wb") as f:
-            for seg_id in sorted(file.keys()):
-                f.write(file[seg_id])
+                filename = shell_input[shell_input.find("/"):]
+                self._fname = filename
 
-        print("File written!\n")
+    def getFile(self, filename: str):
+        print(f'requesting {filename}')
+        self.socket.send(Encoder.encode("GET", filename.encode()))
 
-        if self.debugCheckFile:
-            file1 = output
-            file2 = f".{self._fname}"
+    def receive(self):
+        while True:
+            msg = self.socket.recv(Encoder.BYTES_SIZE["msg"])
+            if not msg:
+                print(f"[CONN][END] Connection closed")
+                return exit()
 
-            with open(file1, "rb") as f1, open(file2, "rb") as f2:
-                if f1.read() == f2.read():
-                    print("File complete")
-                else:
-                    print("File incomplete")
+            decoded = Encoder.decode(msg)
+            if Encoder.TYPES[decoded["type"]] in ["END", "DATA"]:
+                self.processData(decoded)
+            elif Encoder.TYPES[decoded["type"]] == "MSG":
+                print(f"[MSG][SERVER] {decoded["data"].decode()}")
+            elif Encoder.TYPES[decoded["type"]] == "ERR":
+                print(f"[ERR][SERVER] {decoded["data"].decode()}")
+
+    def sendMsg(self, msg: str):
+        self.socket.send(Encoder.encode("MSG", msg.encode()))
+    
+    def processData(self, decoded: dict):
+        type = Encoder.TYPES[decoded["type"]]
+        if decoded["code"] == 200:
+            self.current_length += len(decoded['data'])
+            local = Encoder.SHA_256(decoded['data'])
+            hash = decoded['sha256']
+            
+            if not os.path.exists(self.output):
+                with open(self.output, "wb") as f:
+                    pass  # cria arquivo vazio
+                
+            if hash != local:
+                print(f"[GET][SHA256][ERROR] Expected: {hash} Local: {local}")
+            elif self.debugCheckFile:
+                pass # print(f"[GET][SHA256][SUCCESS] Expected: {hash} Local: {local}")
+
+            if type != "END":
+                self.writeFile(decoded['data'])
+            else:
+                self.writeFile(decoded['data'], True)
+                print(f"[GET][RESPONSE] File {self.output} stored")
+        else:
+            print(f"[GET][ERROR][{decoded["code"]}] {decoded['data'].decode()}")
+
+    def writeFile(self, content, reset: bool = False):
+        with open(self.output, "ab") as f: 
+            f.write(content)
+        
+        if reset:
+            self.output = f'./files/out{time.time_ns()}'
+            self.current_length = 0
+
+    def close(self):
+        if self.socket is not None:
+            self.socket.send(Encoder.encode("END"))

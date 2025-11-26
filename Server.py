@@ -1,5 +1,6 @@
 from Encoder import Encoder
-from socket import socket, AF_INET, SOCK_DGRAM
+from socket import socket, AF_INET, SOCK_STREAM
+import threading
 import os
 
 
@@ -15,72 +16,91 @@ class Server:
         print("Use CTRL+C to stop Server\n")
         self.ip = self.SERVER_IP
         self.port = self.SERVER_PORT
-        self.file_name = ""
-        self.initServer()
+        self.clients: list[socket] = []
+        try:
+            self.initServer()
+        except KeyboardInterrupt:
+            print("Keyboard interrupted execution")
+            return
 
     def initServer(self):
         try:
-            with socket(AF_INET, SOCK_DGRAM) as s:
-                s.settimeout(0.5)
-                # só binda (escuta pacotes) a porta, sem estabelecer conexão
+            with socket(AF_INET, SOCK_STREAM) as s:
                 s.bind((self.ip, self.port))
-
+                print(f"Listening on {self.ip}:{self.port}")
+                chat_thread = threading.Thread(target=self.chat_stream_msg)
+                chat_thread.start()
                 while True:
-                    try:
-                        req, addr = s.recvfrom(Encoder.BYTES_SIZE["msg"])
-                    except:
-                        continue
+                    s.listen()
+                    s_client, addr = s.accept()
+                    self.clients.append(s_client)
+                    thread = threading.Thread(
+                        target=self.process_request, 
+                        args=(s_client, addr)
+                    )
+                    thread.start()
 
-                    decoded = Encoder.decode(req)
-
-                    # Sem "estado", decide ação de acordo com header
-                    if decoded["type"] == "GET":
-                        self.processGet(decoded["data"].decode(), s, addr)
-                    if decoded["type"] == "RET":
-                        self.processRet(s, decoded["id"], addr)
         except KeyboardInterrupt:
             print("Server stopped running!")
 
-    def processRet(self, socket, id, addr):
-        print(f"Retrieving lost package with id: {id}...")
-        with open(f".{self.file_name}", "rb") as f:
-            file_data = f.read()
-            P_SIZE = Encoder.BYTES_SIZE["payload"]
-            index = id * P_SIZE
-            payload = file_data[index-P_SIZE:index]
-            self.send(socket, "DATA", payload, id, addr)
-        print(f"Lost package {id} sent!\n")
+    def chat_stream_msg(self):
+        while True:
+            if len(self.clients) > 0:
+                try:
+                    message = input("Type message to send to clients: ")
+                    msg = Encoder.encode("MSG", message.encode())
+                    for socket in self.clients:
+                        socket.sendall(msg)
+                except Exception as e:
+                    print(e)
 
-    def processGet(self, file_name, socket, addr):
-        self.file_name = file_name
+    def process_request(self, socket: socket, addr):
+        addr_log = f"{addr[0]}:{addr[1]}"
+        with socket:
+            log(f"[CONN][{addr_log}] Connection stablished")
+            while True:
+                data = socket.recv(Encoder.BYTES_SIZE['msg'])
+                if data:
+                    decoded = Encoder.decode(data)
+                    if Encoder.TYPES[decoded["type"]] == "END":
+                        self.clients.remove(socket)
+                        log(f"[END][{addr_log}] Connection closed")
+                        return exit()
+
+                    elif Encoder.TYPES[decoded["type"]] == "MSG":
+                        log(f"[MSG][{addr_log}] {decoded["data"].decode()}")
+
+                    elif Encoder.TYPES[decoded["type"]] == "GET":
+                        log(f"[GET][{addr_log}][REQUEST] {decoded["data"].decode()}")
+                        self.processGet(decoded["data"], socket, addr)
+                    else:
+                        log(f"[ERROR] Invalid message received {decoded}")
+                else:
+                    log(f"[CONN][{addr_log}] Connection closed")
+                    return exit()
+                
+    def processGet(self, file_name: str, socket: socket, addr):
         P_SIZE = Encoder.BYTES_SIZE["payload"]
         try:
-            with open(f".{file_name}", "rb") as f:
+            with open(f"./{file_name.decode()}", "rb") as f:
                 print("Sending file...")
                 file_data = f.read()
                 file_len = len(file_data)
-
-                total_seg = file_len // P_SIZE
-                if len(file_data) % P_SIZE > 0:
-                    total_seg += 1
-
-                # Informa total de segmentos a receber
-                self.send(socket, "INFO", str(total_seg).encode(), addr=addr)
-
-                id_segm = 1
-                for i in range(0, len(file_data), P_SIZE):
+                
+                for i in range(0, file_len, P_SIZE):
                     payload = file_data[i:i+P_SIZE]
-
-                    self.send(socket, "DATA", payload, id_segm, addr)
-                    id_segm += 1
-
-                # Header END: o fim da transmissão
-                self.send(socket, "END", "", addr=addr)
+                    self.send(socket, payload, "DATA", 200, file_len)
+                    
         except FileNotFoundError:
-            print(f"File {file_name} not found...")
-            self.send(socket, "ERR", "", addr=addr)
+            log(f"[GET][{addr[0]}:{addr[1]}][ERROR] File {file_name} not found")
+            self.send(socket, f"File {file_name} not found".encode(), "ERR", 404)
+        except Exception as e:
+            self.send(socket, str(e).encode(), "ERR", 500)
 
         print("All packages were sent to client!")
 
-    def send(self, socket, type, msg, header=0, addr=None):
-        socket.sendto(Encoder.encode(header, type, msg), addr)
+    def send(self, socket: socket, msg: str, header: str, code: int = 200, size=0):
+        socket.sendall(Encoder.encode(header, msg, size, code))
+
+def log(msg):
+    return print(f"\n{msg}")
