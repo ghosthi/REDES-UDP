@@ -1,7 +1,8 @@
-from Encoder import Encoder
+from datetime import datetime 
+import random
 from socket import socket, AF_INET, SOCK_STREAM
 import threading
-
+from Request import Request, CODES
 
 SERVER_IP = '127.0.0.1'
 SERVER_PORT = 8002
@@ -27,8 +28,6 @@ class Server:
             with socket(AF_INET, SOCK_STREAM) as s:
                 s.bind((self.ip, self.port))
                 print(f"Listening on {self.ip}:{self.port}")
-                chat_thread = threading.Thread(target=self.chat_stream_msg)
-                chat_thread.start()
                 while True:
                     s.listen()
                     s_client, addr = s.accept()
@@ -42,65 +41,53 @@ class Server:
         except KeyboardInterrupt:
             print("Server stopped running!")
 
-    def chat_stream_msg(self):
-        while True:
-            if len(self.clients) > 0:
-                try:
-                    message = input("Type message to send to clients: ")
-                    msg = Encoder.encode("MSG", message.encode())
-                    for socket in self.clients:
-                        socket.sendall(msg)
-                except Exception as e:
-                    print(e)
 
     def process_request(self, socket: socket, addr):
         addr_log = f"{addr[0]}:{addr[1]}"
         with socket:
             log(f"[CONN][{addr_log}] Connection stablished")
-            while True:
-                data = socket.recv(Encoder.BYTES_SIZE['msg'])
-                if data:
-                    decoded = Encoder.decode(data)
-                    if Encoder.TYPES[decoded["type"]] == "END":
-                        self.clients.remove(socket)
-                        log(f"[END][{addr_log}] Connection closed")
-                        return
+            raw = socket.recv(2048)
+            if raw:
+                method, headers = Request.parse(raw)
+                if not Request.is_method_valid(method):
+                    log(f"[{method}][{addr[0]}:{addr[1]}][RESPONSE][CODE] 501")
+                    Request.response(socket, CODES['Method Not Allowed'])
+                elif method == "GET":
+                    log(f"[GET][{addr_log}][REQUEST] {headers[0]}")
+                    self.processGet(headers, socket, addr)
+            
+            socket.close()
+            log(f"[CONN][{addr_log}] Connection closed")
 
-                    elif Encoder.TYPES[decoded["type"]] == "MSG":
-                        log(f"[MSG][{addr_log}] {decoded["data"].decode()}")
-
-                    elif Encoder.TYPES[decoded["type"]] == "GET":
-                        log(f"[GET][{addr_log}][REQUEST] {decoded["data"].decode()}")
-                        self.processGet(decoded["data"], socket, addr)
-                    else:
-                        log(f"[ERROR] Invalid message received {decoded}")
-                else:
-                    log(f"[CONN][{addr_log}] Connection closed")
-                    return
-                
-    def processGet(self, file_name: str, socket: socket, addr):
-        P_SIZE = Encoder.BYTES_SIZE["payload"]
+    def processGet(self, headers: list, socket: socket, addr):
         try:
-            with open(f"./{file_name.decode()}", "rb") as f:
-                print("Sending file...")
-                file_data = f.read()
-                file_len = len(file_data)
-                hash = Encoder.SHA_256(file_data)
-                
-                for i in range(0, file_len, P_SIZE):
-                    payload = file_data[i:i+P_SIZE]
-                    self.send(socket, payload, "DATA", 200, file_len, hash)
+            path = headers[0].split(" ")[1]
+            if "Server.py" in path or "Request.py" in path:
+                log(f"[GET][{addr[0]}:{addr[1]}][RESPONSE][CODE] 401")
+                Request.response(socket, 401)
+            elif headers[0].split(" ")[2] != "HTTP/1.1":
+                log(f"[GET][{addr[0]}:{addr[1]}][RESPONSE][CODE] 505")
+                Request.response(socket, 505)
+            elif datetime.now().month == 4 and datetime.now().day == 1 and random.random() < 0.001:
+                log(f"[GET][{addr[0]}:{addr[1]}][RESPONSE][CODE] 418")
+                Request.response(socket, 418, b"I'm a teapot")
+            else:
+                with open(f"./{path}", "rb") as f:
+                    file_data = f.read()
+                    if file_data == b"":
+                        log(f"[GET][{addr[0]}:{addr[1]}][RESPONSE][CODE] 204")
+                        Request.response(socket, 204, file_data, path.split("/")[-1])
+                    else:
+                        log(f"[GET][{addr[0]}:{addr[1]}][RESPONSE][CODE] 200")
+                        Request.response(socket, 200, file_data, path.split("/")[-1])
                     
         except FileNotFoundError:
-            log(f"[GET][{addr[0]}:{addr[1]}][ERROR] File {file_name} not found")
-            self.send(socket, f"File {file_name} not found".encode(), "ERR", 404)
+            log(f"[GET][{addr[0]}:{addr[1]}][RESPONSE][CODE] 404")
+            Request.response(socket, 404)
         except Exception as e:
-            self.send(socket, str(e).encode(), "ERR", 500)
-
-        print("All packages were sent to client!")
-
-    def send(self, socket: socket, msg: str, header: str, code: int = 200, size=0, hash = None):
-        socket.sendall(Encoder.encode(header, msg, size, code, hash))
+            log(e)
+            log(f"[GET][{addr[0]}:{addr[1]}][RESPONSE][CODE] 500")
+            Request.response(socket, 500)
 
 def log(msg):
     return print(f"\n{msg}")
